@@ -1,6 +1,6 @@
 # Wine Stock Watcher
 
-Surveille des fiches produit Shopify (Peak Wines, etc.) et envoie un e-mail
+Surveille des fiches produit Shopify (Peak Wines, etc.) et envoie une notification Discord
 uniquement quand quelque chose change : passage en low stock, rupture,
 retour en stock, ou baisse de prix.
 
@@ -50,9 +50,13 @@ python watcher.py
 ```
 
 ## Notes
-- Le statut est lu tel quel dans le texte de la page ("In stock", "Low
-  stock", "Sold out") — pas de raisonnement IA, donc pas d'hallucination
-  possible sur ce point.
+- La disponibilité est lue dans le texte de toute la fiche produit, pas
+  uniquement dans le formulaire d'achat. Les mentions "Only N left in stock"
+  et "N available" sont interprétées comme une quantité ; 3 bouteilles ou moins
+  déclenchent le statut "Low stock".
+- Si une lecture échoue ou reste "Unknown", le dernier état valide est conservé.
+  À la première lecture valide, un stock limité est signalé dans Discord ; les
+  stocks ordinaires servent simplement à initialiser la référence.
 - Fonctionne pour n'importe quelle fiche produit Shopify avec la même
   structure (Peak Wines et la plupart des shops vin Shopify). Si un site
   utilise une structure différente, il faudra adapter `STATUS_PATTERNS` et

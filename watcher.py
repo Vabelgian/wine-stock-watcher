@@ -29,13 +29,17 @@ HEADERS = {
     )
 }
 
-# Ordre important : on teste le plus spécifique en premier.
+# Les mentions de disponibilité Peak Wines sont parfois affichées en dehors
+# du formulaire Shopify (ex. "Only 1 left in stock").
 STATUS_PATTERNS = [
-    ("Sold out", re.compile(r"\bsold out\b", re.IGNORECASE)),
-    ("Low stock", re.compile(r"\blow stock\b", re.IGNORECASE)),
-    ("In stock", re.compile(r"\bin stock\b", re.IGNORECASE)),
+    ("Sold out", re.compile(r"\bsold\s*out\b|\bout\s*of\s*stock\b", re.IGNORECASE)),
+    ("Low stock", re.compile(r"\blow\s*stock\b", re.IGNORECASE)),
+    ("In stock", re.compile(r"\bin\s*stock\b|\bavailable\b", re.IGNORECASE)),
 ]
-
+QUANTITY_PATTERNS = [
+    re.compile(r"\bonly\s+(\d+)\s+left\s+in\s+stock\b", re.IGNORECASE),
+    re.compile(r"\b(\d+)\s+available\b", re.IGNORECASE),
+]
 PRICE_PATTERN = re.compile(r"Sale price\s*€\s*([\d]+[.,]\d{2})")
 
 
@@ -44,19 +48,33 @@ def fetch_bottle(name: str, url: str) -> dict:
     resp.raise_for_status()
     soup = BeautifulSoup(resp.text, "html.parser")
 
-    # On cherche le texte visible dans la zone "achat" (autour du bouton
-    # add-to-cart) pour limiter les faux positifs, avec repli sur toute la page.
-    form = soup.find("form", attrs={"action": re.compile(r"/cart/add")})
-    scope_text = form.get_text(" ", strip=True) if form else soup.get_text(" ", strip=True)
+    # Peak Wines peut placer l'indication de stock hors du formulaire d'achat.
+    # On analyse donc le texte de toute la fiche produit.
+    page_text = soup.get_text(" ", strip=True)
+    normalized_text = re.sub(r"\s+", " ", page_text)
 
-    status = "Unknown"
-    for label, pattern in STATUS_PATTERNS:
-        if pattern.search(scope_text):
-            status = label
+    quantity = None
+    for pattern in QUANTITY_PATTERNS:
+        quantity_match = pattern.search(normalized_text)
+        if quantity_match:
+            quantity = int(quantity_match.group(1))
             break
 
+    status = "Unknown"
+    if re.search(r"\bsold\s*out\b|\bout\s*of\s*stock\b", normalized_text, re.IGNORECASE):
+        status = "Sold out"
+    elif quantity is not None:
+        # Une quantité explicitement affichée est plus fiable qu'une mention
+        # générique "In stock". Seuil volontairement limité à 3 bouteilles.
+        status = "Low stock" if quantity <= 3 else "In stock"
+    else:
+        for label, pattern in STATUS_PATTERNS:
+            if pattern.search(normalized_text):
+                status = label
+                break
+
     price = None
-    price_match = PRICE_PATTERN.search(soup.get_text(" ", strip=True))
+    price_match = PRICE_PATTERN.search(normalized_text)
     if price_match:
         price = price_match.group(1).replace(",", ".")
     else:
@@ -64,7 +82,15 @@ def fetch_bottle(name: str, url: str) -> dict:
         if meta_price and meta_price.get("content"):
             price = meta_price["content"].replace(",", ".")
 
-    return {"name": name, "url": url, "status": status, "price": price}
+    return {
+        "name": name,
+        "url": url,
+        "status": status,
+        "quantity": quantity,
+        "price": price,
+    }
+
+
 
 
 def load_config() -> list:
@@ -93,26 +119,46 @@ def save_state(state: dict) -> None:
 
 
 def diff(previous: dict | None, current: dict) -> list:
-    """Retourne une liste de messages de changement, vide si rien à signaler."""
+    """Retourne les changements de stock/prix à notifier."""
     if previous is None:
-        # Première exécution pour cette bouteille : on enregistre sans alerter.
+        # Première exécution : établir une référence sans envoyer de fausse alerte.
         return []
 
     messages = []
     prev_status = previous.get("status")
     cur_status = current["status"]
 
-    if prev_status != cur_status:
-        if cur_status == "Low stock" and prev_status == "In stock":
-            messages.append(f"⚠️ {current['name']} est passé en LOW STOCK.")
-        elif cur_status == "Sold out":
-            messages.append(f"❌ {current['name']} est en RUPTURE DE STOCK.")
-        elif cur_status == "In stock" and prev_status in ("Low stock", "Sold out"):
-            messages.append(f"✅ {current['name']} est DE NOUVEAU EN STOCK.")
-        else:
-            messages.append(
-                f"ℹ️ {current['name']} : statut changé de '{prev_status}' à '{cur_status}'."
-            )
+    # Unknown ne doit jamais être interprété comme une rupture ou une
+    # disponibilité. La première lecture valide sert de nouvelle référence.
+    if cur_status != "Unknown":
+        if prev_status in (None, "Unknown"):
+            # À la première lecture valide, ne pas spammer pour tous les vins,
+            # mais signaler immédiatement un stock déjà très limité.
+            if cur_status == "Low stock":
+                qty = current.get("quantity")
+                detail = f" ({qty} bouteille(s) restante(s))" if qty is not None else ""
+                messages.append(
+                    f"⚠️ {current['name']} : stock déjà limité à la mise en service{detail}."
+                )
+        elif prev_status != cur_status:
+            if cur_status == "Low stock":
+                messages.append(f"⚠️ {current['name']} : STOCK LIMITÉ.")
+            elif cur_status == "Sold out":
+                messages.append(f"❌ {current['name']} est en RUPTURE DE STOCK.")
+            elif cur_status == "In stock" and prev_status in ("Low stock", "Sold out"):
+                messages.append(f"✅ {current['name']} est DE NOUVEAU EN STOCK.")
+            else:
+                messages.append(
+                    f"ℹ️ {current['name']} : statut changé de '{prev_status}' à '{cur_status}'."
+                )
+
+    prev_quantity = previous.get("quantity")
+    cur_quantity = current.get("quantity")
+    if cur_quantity is not None and prev_quantity is not None and cur_quantity != prev_quantity:
+        messages.append(
+            f"📦 {current['name']} : quantité disponible passée de "
+            f"{prev_quantity} à {cur_quantity} bouteille(s)."
+        )
 
     prev_price = previous.get("price")
     cur_price = current["price"]
@@ -122,7 +168,7 @@ def diff(previous: dict | None, current: dict) -> list:
                 messages.append(
                     f"💰 {current['name']} : baisse de prix de {prev_price}€ à {cur_price}€."
                 )
-        except ValueError:
+        except (ValueError, TypeError):
             pass
 
     return messages
@@ -154,8 +200,21 @@ def main() -> int:
         messages = diff(previous, current)
         all_messages.extend(messages)
 
-        state[name] = current
-        print(f"{name}: {current['status']} ({current['price']}€)")
+        if current["status"] == "Unknown":
+            print(
+                f"[ATTENTION] {name}: disponibilité non reconnue; "
+                "l'état précédent est conservé.",
+                file=sys.stderr,
+            )
+            if previous is None:
+                state[name] = current
+        else:
+            state[name] = current
+
+        quantity_label = (
+            f", {current['quantity']} bouteille(s)" if current.get("quantity") is not None else ""
+        )
+        print(f"{name}: {current['status']}{quantity_label} ({current['price']}€)")
 
     save_state(state)
 
