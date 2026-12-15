@@ -70,8 +70,8 @@
   "Chiara Condello Predappio 2023": {
     "name": "Chiara Condello Predappio 2023",
     "url": "https://peak-wines.com/products/predappio-2023?_pos=6&_fid=f8ccb9d84&_ss=c",
-    "status": "Low stock",
-    "quantity": 1,
+    "status": "In stock",
+    "quantity": null,
     "price": "22.12"
   }
 }
