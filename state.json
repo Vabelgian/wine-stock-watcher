@@ -22,8 +22,8 @@
   "Kellerei Terlan Terlaner 2025": {
     "name": "Kellerei Terlan Terlaner 2025",
     "url": "https://peak-wines.com/products/terlan-v-2025?_pos=1&_fid=13d9075e7&_ss=c",
-    "status": "In stock",
-    "quantity": null,
+    "status": "Low stock",
+    "quantity": 2,
     "price": "24.45"
   },
   "Barbera d'Alba Il Cerreto 2021": {
